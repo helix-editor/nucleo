@@ -47,6 +47,15 @@ pub(crate) const BONUS_CONSECUTIVE: u16 = PENALTY_GAP_START + PENALTY_GAP_EXTENS
 // still respected.
 pub(crate) const BONUS_FIRST_CHAR_MULTIPLIER: u16 = 2;
 
+pub(crate) fn prefix_bonus(start: usize) -> u16 {
+    if start == 0 {
+        return MAX_PREFIX_BONUS;
+    }
+    let remaining = MAX_PREFIX_BONUS * PREFIX_BONUS_SCALE - PENALTY_GAP_START;
+    let extensions = (start - 1).min(remaining as usize) as u16;
+    remaining.saturating_sub(extensions * PENALTY_GAP_EXTENSION) / PREFIX_BONUS_SCALE
+}
+
 impl Config {
     #[inline]
     pub(crate) fn bonus_for(&self, prev_class: CharClass, class: CharClass) -> u16 {
@@ -145,13 +154,7 @@ impl Matcher {
             prev_class = class;
         }
         if self.config.prefer_prefix {
-            if start != 0 {
-                let penalty = PENALTY_GAP_START
-                    + PENALTY_GAP_START * (start - 1).min(u16::MAX as usize) as u16;
-                score += MAX_PREFIX_BONUS.saturating_sub(penalty / PREFIX_BONUS_SCALE);
-            } else {
-                score += MAX_PREFIX_BONUS;
-            }
+            score += prefix_bonus(start);
         }
         score
     }

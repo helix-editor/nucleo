@@ -726,6 +726,27 @@ fn test_prefer_prefix() {
 }
 
 #[test]
+fn test_prefer_prefix_uses_match_start() {
+    // An unused "l" or "s" can change the search window, but not the match.
+    let bonus = BONUS_BOUNDARY * (BONUS_FIRST_CHAR_MULTIPLIER + 3);
+    assert_matches(
+        &[FuzzyOptimal, FuzzyGreedy],
+        false,
+        false,
+        false,
+        true,
+        &[
+            ("code_lens", "lens", &[5, 6, 7, 8], bonus + 4),
+            ("lsp_code_lens", "lens", &[9, 10, 11, 12], bonus + 2),
+            ("xsp_code_lens", "lens", &[9, 10, 11, 12], bonus + 2),
+            ("xsp_code_lenss", "lens", &[9, 10, 11, 12], bonus + 2),
+            ("λsp_code_lens", "lens", &[9, 10, 11, 12], bonus + 2),
+            ("lsp_code_code_lens", "lens", &[14, 15, 16, 17], bonus),
+        ],
+    );
+}
+
+#[test]
 fn test_single_char_needle() {
     assert_matches(
         &[FuzzyOptimal],
