@@ -3,8 +3,8 @@ use std::cmp::max;
 use crate::chars::{Char, CharClass};
 use crate::matrix::{MatcherDataView, MatrixCell, ScoreCell};
 use crate::score::{
-    BONUS_BOUNDARY, BONUS_CONSECUTIVE, BONUS_FIRST_CHAR_MULTIPLIER, MAX_PREFIX_BONUS,
-    PENALTY_GAP_EXTENSION, PENALTY_GAP_START, PREFIX_BONUS_SCALE, SCORE_MATCH,
+    prefix_bonus, BONUS_BOUNDARY, BONUS_CONSECUTIVE, BONUS_FIRST_CHAR_MULTIPLIER,
+    PENALTY_GAP_EXTENSION, PENALTY_GAP_START, SCORE_MATCH,
 };
 use crate::{Config, Matcher};
 
@@ -164,17 +164,7 @@ impl<H: Char> MatcherDataView<'_, H> {
             0,
             needle[0],
             needle[1],
-            if config.prefer_prefix {
-                if start == 0 {
-                    MAX_PREFIX_BONUS * PREFIX_BONUS_SCALE
-                } else {
-                    (MAX_PREFIX_BONUS * PREFIX_BONUS_SCALE - PENALTY_GAP_START).saturating_sub(
-                        (start - 1).min(u16::MAX as u32) as u16 * PENALTY_GAP_EXTENSION,
-                    )
-                }
-            } else {
-                0
-            },
+            config.prefer_prefix.then_some(start as usize),
         );
         true
     }
@@ -190,10 +180,12 @@ impl<H: Char> MatcherDataView<'_, H> {
         needle_idx: u16,
         needle_char: N,
         next_needle_char: N,
-        mut prefix_bonus: u16,
+        prefix_start: Option<usize>,
     ) where
         H: PartialEq<N>,
     {
+        // The prefilter may start before the first character of the best match.
+        let bonus_at = |col| prefix_start.map_or(0, |start| prefix_bonus(start + col));
         next_row_off -= 1;
         let relative_row_off = row_off - needle_idx;
         let next_relative_row_off = next_row_off - needle_idx;
@@ -204,22 +196,20 @@ impl<H: Char> MatcherDataView<'_, H> {
             .zip(matrix_cells.iter_mut());
         let mut prev_p_score = 0;
         let mut prev_m_score = 0;
-        for (((&c, bonus), score_cell), matrix_cell) in skipped_col_iter {
+        for (i, (((&c, bonus), score_cell), matrix_cell)) in skipped_col_iter.enumerate() {
             let (p_score, p_matched) = p_score(prev_p_score, prev_m_score);
             let m_cell = if FIRST_ROW {
-                let cell = if c == needle_char {
+                if c == needle_char {
                     ScoreCell {
                         score: *bonus as u16 * BONUS_FIRST_CHAR_MULTIPLIER
                             + SCORE_MATCH
-                            + prefix_bonus / PREFIX_BONUS_SCALE,
+                            + bonus_at(i),
                         matched: false,
                         consecutive_bonus: *bonus,
                     }
                 } else {
                     UNMATCHED
-                };
-                prefix_bonus = prefix_bonus.saturating_sub(PENALTY_GAP_EXTENSION);
-                cell
+                }
             } else {
                 *score_cell
             };
@@ -234,22 +224,20 @@ impl<H: Char> MatcherDataView<'_, H> {
             .zip(bonus[next_row_off as usize..].windows(2))
             .zip(current_row[next_relative_row_off as usize..].iter_mut())
             .zip(matrix_cells[(next_relative_row_off - relative_row_off) as usize..].iter_mut());
-        for (((c, bonus), score_cell), matrix_cell) in col_iter {
+        for (i, (((c, bonus), score_cell), matrix_cell)) in col_iter.enumerate() {
             let (p_score, p_matched) = p_score(prev_p_score, prev_m_score);
             let m_cell = if FIRST_ROW {
-                let cell = if c[0] == needle_char {
+                if c[0] == needle_char {
                     ScoreCell {
                         score: bonus[0] as u16 * BONUS_FIRST_CHAR_MULTIPLIER
                             + SCORE_MATCH
-                            + prefix_bonus / PREFIX_BONUS_SCALE,
+                            + bonus_at(next_row_off as usize + i),
                         matched: false,
                         consecutive_bonus: bonus[0],
                     }
                 } else {
                     UNMATCHED
-                };
-                prefix_bonus = prefix_bonus.saturating_sub(PENALTY_GAP_EXTENSION);
-                cell
+                }
             } else {
                 *score_cell
             };
@@ -288,7 +276,7 @@ impl<H: Char> MatcherDataView<'_, H> {
                 needle_idx as u16 + 1,
                 needle_char,
                 next_needle_char,
-                0,
+                None,
             );
             let len = self.current_row.len() + needle_idx + 1 - row_off as usize;
             matrix_cells = &mut matrix_cells[len..];
