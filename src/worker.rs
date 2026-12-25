@@ -135,6 +135,11 @@ impl<T: Sync + Send + 'static> Worker<T> {
     }
 
     fn remove_in_flight_matches(&mut self) {
+        // `matches` is rebuilt from `0..last_snapshot` in `reset_matches`, so the removal
+        // offset below is only correct when the in-flight indices are visited in ascending
+        // order. `process_new_items` collects them from a parallel iterator, which does not
+        // preserve the index order.
+        self.in_flight.sort_unstable();
         let mut off = 0;
         self.in_flight.retain(|&i| {
             let is_in_flight = self.items.get(i).is_none();
@@ -297,5 +302,65 @@ impl<T: Sync + Send + 'static> Worker<T> {
             .extend((0..self.last_snapshot).map(|idx| Match { score: 0, idx }));
         // there are usually only very few in flight items (one for each writer)
         self.remove_in_flight_matches();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// Pushes `value` on another thread and blocks after the slot is reserved,
+    /// until a message is sent on the returned sender.
+    fn push_stalled(
+        items: &Arc<boxcar::Vec<u32>>,
+        value: u32,
+    ) -> (std::thread::JoinHandle<()>, mpsc::Sender<()>) {
+        let (reserved_tx, reserved_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let items = Arc::clone(items);
+        let handle = std::thread::spawn(move || {
+            items.push(value, |_, _| {
+                reserved_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            });
+        });
+        reserved_rx.recv().unwrap();
+        (handle, release_tx)
+    }
+
+    #[test]
+    fn remove_in_flight_matches_handles_unsorted_in_flight_indices() {
+        let (_pool, mut worker) = Worker::<u32>::new(Some(1), Config::DEFAULT, Arc::new(|| {}), 1);
+        let items = Arc::new(boxcar::Vec::with_capacity(2 * 1024, 1));
+        for value in 0u32..3 {
+            items.push(value, |_, _| {});
+        }
+        // Slots 3 and 5 are reserved first but finish last, so `in_flight` can list
+        // them in a different order than their indices.
+        let (thread3, release3) = push_stalled(&items, 3);
+        items.push(4, |_, _| {});
+        let (thread5, release5) = push_stalled(&items, 5);
+        for value in 6u32..9 {
+            items.push(value, |_, _| {});
+        }
+
+        worker.items = Arc::clone(&items);
+        worker.last_snapshot = 9;
+        worker.in_flight = vec![5, 3];
+        worker.reset_matches();
+
+        let matched: Vec<u32> = worker.matches.iter().map(|m| m.idx).collect();
+        let mut still_in_flight = worker.in_flight.clone();
+        still_in_flight.sort_unstable();
+
+        release3.send(()).unwrap();
+        release5.send(()).unwrap();
+        thread3.join().unwrap();
+        thread5.join().unwrap();
+
+        assert_eq!(matched, vec![0, 1, 2, 4, 6, 7, 8]);
+        assert_eq!(still_in_flight, vec![3, 5]);
     }
 }
