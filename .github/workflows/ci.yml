@@ -45,6 +45,36 @@ jobs:
       - name: Run cargo test
         run: cargo test --workspace
 
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Measure workspace coverage
+        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+
+      - name: Show coverage by file
+        run: |
+          {
+            echo '### Workspace coverage'
+            echo '```'
+            cargo llvm-cov report --summary-only
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: lcov.info
+          if-no-files-found: error
+
   lints:
     name: Lints
     runs-on: ubuntu-latest
